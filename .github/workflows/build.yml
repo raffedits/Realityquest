@@ -1,0 +1,68 @@
+name: Zip to APK
+on:
+  push:
+    branches: [main, master]
+    paths: ['**.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Estrai lo zip
+        working-directory: .
+        run: |
+          ZIP=$(git -c core.quotePath=false log --name-only --diff-filter=AM --pretty=format: -- '*.zip' | grep -m1 '\.zip$')
+          unzip -q "$ZIP" -d estratto
+          PKG=$(find estratto -name package.json -not -path '*/node_modules/*' | head -n1)
+          mv "$(dirname "$PKG")" app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - run: npm install
+      - name: Copia librerie e modello mani
+        run: |
+          mkdir -p www/lib
+          cp node_modules/three/build/three.module.js www/lib/
+          cp node_modules/@mediapipe/tasks-vision/vision_bundle.mjs www/lib/vision.js
+          cp -r node_modules/@mediapipe/tasks-vision/wasm www/lib/
+          curl -fL -o www/lib/hand.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+      - name: Android
+        run: |
+          npx cap add android
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|</manifest>|<uses-permission android:name="android.permission.CAMERA" />\n</manifest>|' $M
+          sed -i 's|<activity|<activity android:screenOrientation="sensorLandscape"|' $M
+          sed -i 's|</style>|<item name="android:windowFullscreen">true</item></style>|' android/app/src/main/res/values/styles.xml
+          npx cap sync android
+      - name: Icona
+        run: |
+          sudo apt-get update && sudo apt-get install -y librsvg2-bin
+          RES=android/app/src/main/res
+          rm -rf $RES/mipmap-anydpi-v26
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            for n in ic_launcher ic_launcher_round; do
+              rsvg-convert -w ${d#*:} -h ${d#*:} www/icon.svg -o $RES/mipmap-${d%:*}/$n.png
+            done
+          done
+      - name: Build APK
+        working-directory: app/android
+        run: ./gradlew assembleDebug --no-daemon
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk RealityQuest.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: RealityQuest build ${{ github.run_number }}
+          files: app/RealityQuest.apk￼Enter
